@@ -3,20 +3,18 @@
 //           + 轻点话筒图标：给电脑发全局 Win+H，打开 Windows 自带的“语音输入”直接说话转文字
 //           + 三指轻点 Ctrl 锁定切换 / 三指上下滑动 Win+D 显示桌面
 //           + 三指左滑 前一个窗口 / 三指右滑 后一个窗口
-//           + 左下角退格键删除长按持续删除 / 切换应用图标 / 回车按钮
+//           + 左下角退格键删除长按持续删除 / 切换应用图标 / ENT 回车按钮
 //           + 长按滚动 + 单实例 + 浮动小图标 + 可拖动
 //           + 左右键菜单 + 命令行 t N / m 居中 / c 居中 / h 顶部居中 / r 居右 + IP 自动刷新
 //           + 触摸板提示 + 横屏按钮单排 + 首次触摸自动全屏
 //           + 首次启动自动居中 + 中英文语言自适应
-//           + 托盘/小图标右键菜单：话筒热键可在 Win+H 和“长按右 Alt”之间切换（第三方语音工具用），也可命令行 -a 启动
-//           + 说完自动拍一张电脑截图铺到触摸板；触摸板左边边缘往右滑，任何时候都要一张电脑此刻的截图
 //           + 电脑剪贴板(文本/文件,含复制/剪切) → 同步给手机（手机上按上传文件按钮和新建文本按钮也能同步给电脑剪贴板）
 //           + 屏幕右侧出现鼠标滚轮和鼠标滚轮中键浮动岛可挪移岛任意位置，也可贴右边屏幕边缘隐藏剩下细边可点它打开
 //           + 屏幕左右边缘单指上滑/下滑 = 持续滚动鼠标滚轮向上/向下
-//           + 按住剪贴板图标上/下滑动 = 光标持续上/下一行；左/右滑动 = 光标持续逐字前/后移动
-//           + 按住剪贴板与下方按钮之间的分隔线任意位置上/下滑动 = 光标持续上/下一行；左/右滑动 = 光标持续逐字前/后移动
-//           + 屏幕左右边缘各 22px 区域内，单指上滑 → 滚轮持续向上，单指下滑 → 滚轮持续向下，滑动过程中改变方向滑则滚轮反方向滚动
-//           + 剪贴板与下方按钮之间那条分隔线任意位置以及剪贴板图标按住左滑光标持续逐字往前，按住右滑光标持续逐字往后，按住上滑光标持续往上移一行，按住下滑光标持续往下移一行，滑动过程中改变方向则反方向移动光标
+//           + 按住剪贴板图标左/右滑动 = 光标持续逐字前/后移动
+//           + 按住剪贴板与下方按钮之间的分隔线任意位置左/右滑动 = 光标持续逐字前/后移动
+//           + 屏幕左右边缘各 22px 区域内，单指上滑 → 滚轮持续向上，单指下滑 → 滚轮持续向下
+//           + 剪贴板与下方按钮之间那条分隔线任意位置以及剪贴板图标按住左滑光标持续逐字往前，按住右滑光标持续逐字往后
 //           + TapSay对比另一个TapVox的优点就是只有http扫码后操作更简单
 // ============================================================
 // cl /nologo /EHsc /O2 /MT /utf-8 /D_UNICODE /DUNICODE TapSay.cpp TapSay.res /link /SUBSYSTEM:WINDOWS /out:TapSay.exe
@@ -51,10 +49,6 @@
 #include <uiautomation.h>
 #include <mmdeviceapi.h>
 #include <audiopolicy.h>
-// 【新增】截图给手机看：PNG 编码用 GDI+
-#include <objidl.h>
-#include <gdiplus.h>
-#pragma comment(lib, "Gdiplus.lib")
 
 #include <string>
 #include <vector>
@@ -89,19 +83,6 @@ static HANDLE      g_mutex    = NULL;
 static int   g_port     = 8868;
 static int         g_dpi      = 96;
 
-// 【新增】GDI+ 截图编码运行环境（Win+H 转完文字后拍输入框给手机看）
-static ULONG_PTR   g_gdiplusTok = 0;
-static struct GdiPlusInitGuard {
-    GdiPlusInitGuard() {
-        Gdiplus::GdiplusStartupInput in;
-        if (Gdiplus::GdiplusStartup(&g_gdiplusTok, &in, NULL) != Gdiplus::Ok)
-            g_gdiplusTok = 0;
-    }
-    ~GdiPlusInitGuard() {
-        if (g_gdiplusTok) { Gdiplus::GdiplusShutdown(g_gdiplusTok); g_gdiplusTok = 0; }
-    }
-} g_gdiplusGuard;
-
 // ---------- 多语言 ----------
 enum Lang { LANG_ZH = 0, LANG_EN = 1 };
 static Lang g_lang = LANG_ZH;
@@ -128,8 +109,6 @@ struct StrTable {
     const wchar_t* failTitle;
     const wchar_t* failMsg;
     const wchar_t* clipZipName;   // 【新增】“全部打包”时的 zip 文件名
-    const wchar_t* menuMicToAlt;  // 【新增】菜单文字（当前是 Win+H：点它改成右 Alt）
-    const wchar_t* menuMicToWinH; // 【新增】菜单文字（当前是右 Alt：点它改回 Win+H）
 };
 
 static const StrTable kStrZh = {
@@ -141,9 +120,7 @@ static const StrTable kStrZh = {
     L"手机需与电脑处于同一局域网",
     L"启动失败",
     L"无法启动本地服务，端口可能被占用。\n请关闭占用 8868 端口的程序后重试。",
-    L"电脑剪贴板.zip",
-    L"话筒热键改为右Alt",
-    L"话筒热键改回默认Win+H"
+    L"电脑剪贴板.zip"
 };
 
 static const StrTable kStrEn = {
@@ -155,44 +132,10 @@ static const StrTable kStrEn = {
     L"Phone must be on the same LAN as PC",
     L"Startup Failed",
     L"Cannot start local server. Port may be in use.\nPlease free port 8868 and retry.",
-    L"PC-Clipboard.zip",
-    L"Mic hotkey: hold Right Alt",
-    L"Mic hotkey: back to Win+H"
+    L"PC-Clipboard.zip"
 };
 
 static const StrTable& S() { return g_lang == LANG_ZH ? kStrZh : kStrEn; }
-
-// ============================================================
-// 【新增】话筒热键：默认 Win+H（Windows 自带语音输入），可改成“长按右 Alt”
-// ------------------------------------------------------------
-// 有人用的不是系统语音输入，而是把右 Alt 设成热键的第三方语音工具
-// （讯飞 / 搜狗 / 微信 / Qwen 等），这类工具多是“按住右 Alt 说话、松开结束”。
-// 所以切到右 Alt 后：手机上点一下白话筒 = 按下右 Alt 不放，
-// 再点一下红话筒 = 抬起右 Alt，等于在原电脑上长按着右 Alt 说话。
-// 托盘右键菜单里切换：平时显示“话筒热键改为右Alt”，
-// 切过去之后这一项就变成“话筒热键改回默认Win+H”。命令行 -a 也能直接以右 Alt 模式启动。
-// ============================================================
-static volatile LONG g_micHotkeyAlt = 0;   // 1 = 话筒长按右 Alt，0 = 发 Win+H
-static volatile LONG g_altHeld     = 0;    // 1 = 右 Alt 正按着没抬（说话中）
-static volatile LONG g_altCtrlLift = 0;    // 按下右 Alt 时临时抬起了 Ctrl，抬起时要按回
-static bool MicHotkeyIsAlt() {
-    return InterlockedCompareExchange(&g_micHotkeyAlt, 0, 0) == 1;
-}
-static bool MicAltHeld() {
-    return InterlockedCompareExchange(&g_altHeld, 0, 0) == 1;
-}
-static void SendRightAltUp();              // 定义在话筒发送那一节
-static void ToggleMicHotkeyAlt() {
-    bool toAlt = !MicHotkeyIsAlt();
-    InterlockedExchange(&g_micHotkeyAlt, toAlt ? 1 : 0);
-    if (!toAlt) SendRightAltUp();          // 改回 Win+H：把可能还按着的右 Alt 先抬起来
-}
-// 三个右键菜单（托盘图标 / 浮动小图标 / 二维码窗口）共用这一条，
-// 文字跟着当前状态走：没开右 Alt → “话筒热键改为右Alt”；已开 → “话筒热键改回默认Win+H”
-static void AppendMicHotkeyItem(HMENU hMenu, UINT id) {
-    AppendMenuW(hMenu, MF_STRING, id,
-                MicHotkeyIsAlt() ? S().menuMicToWinH : S().menuMicToAlt);
-}
 
 #define WM_TRAYICON           (WM_APP + 1)
 #define WM_FIRST_CLIENT       (WM_APP + 2)
@@ -201,7 +144,6 @@ static void AppendMicHotkeyItem(HMENU hMenu, UINT id) {
 #define WM_SHOW_QR_CENTER     (WM_APP + 5)
 #define WM_SHOW_QR_RIGHT      (WM_APP + 6)
 #define WM_SHOW_QR_TOP        (WM_APP + 7)   // 【新增】h 参数：顶部居中
-#define WM_SET_MIC_ALT        (WM_APP + 8)   // 【新增】另一个实例带 -a 启动：让本实例切到右 Alt 话筒热键
 
 #define TIMER_QR_MENU 1001
 #define TIMER_SHOW_QR 1002
@@ -575,8 +517,6 @@ static void ParseCommandLine() {
             g_startupPosition = 3;                  // h：二维码顶部居中
         } else if (c == L'r' && a.size() == 1) {
             g_startupPosition = 2;
-        } else if (c == L'a' && a.size() == 1) {
-            g_micHotkeyAlt = 1;                     // a：话筒热键直接用右 Alt（不用 Win+H）
         } else if (c == L't') {
             int sec = 0;
             if (a.size() > 1) sec = _wtoi(a.c_str() + 1);
@@ -676,8 +616,6 @@ static LRESULT CALLBACK MiniProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HMENU hMenu = CreatePopupMenu();
             AppendMenuW(hMenu, MF_STRING, 1, S().menuShowQr);
             AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
-            AppendMicHotkeyItem(hMenu, 3);          // 新增：话筒热键 Win+H ↔ 右 Alt
-            AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
             AppendMenuW(hMenu, MF_STRING, 2, S().menuExit);
             POINT pt;
             GetCursorPos(&pt);
@@ -688,7 +626,6 @@ static LRESULT CALLBACK MiniProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             DestroyMenu(hMenu);
             PostMessageW(hwnd, WM_NULL, 0, 0);
             if (cmd == 1) ShowQrNearAnchor();
-            else if (cmd == 3) ToggleMicHotkeyAlt();
             else if (cmd == 2 && g_hwnd) DestroyWindow(g_hwnd);
             return 0;
         }
@@ -1008,8 +945,6 @@ static void ShowQrContextMenu(HWND hwnd) {
     AppendMenuW(hMenu, MF_STRING, 1007, S().menuCopyLink);
     AppendMenuW(hMenu, MF_STRING, 1004, S().menuHide);
     AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
-    AppendMicHotkeyItem(hMenu, 1008);                    // 新增：话筒热键 Win+H ↔ 右 Alt
-    AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(hMenu, MF_STRING, 1005, S().menuExit);
     POINT pt;
     GetCursorPos(&pt);
@@ -1026,7 +961,6 @@ static void ShowQrContextMenu(HWND hwnd) {
         case 1003: ShowQrWithRefresh();      break;
         case 1007: CopyQrLink();             break;
         case 1004: HideQrToTray();           break;
-        case 1008: ToggleMicHotkeyAlt();     break;
         case 1005: DestroyWindow(hwnd);      break;
     }
 }
@@ -1797,11 +1731,6 @@ body{display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(saf
 }
 .ico svg{width:28px;height:40px;display:block}
 .ico.txt{font-size:22px;font-weight:800;letter-spacing:1px}
-/* 回车按钮不再写 ENT
-   用矢量描边绘制，圆头圆角，任意分辨率都清晰；
-   整版放大 +1px：两条路径坐标整体放大 13.5%，描边 2 -> 3，图标 36px -> 41px；
-   回车符号整体下移 2px：position:relative + top:2px */
-#btnE .ico.ret svg{width:41px;height:41px;position:relative;top:2px}
 #btnI .ico svg{width:26px;height:26px}
 
 #btnL{order:1;grid-column:span 3}
@@ -1849,45 +1778,6 @@ body{display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(saf
 #micBtn.on{
   background:#dc2626;border-color:#dc2626;color:#fff;
   animation:micPulse 1.4s ease-in-out infinite;
-}
-/* 【新增】Win+H 转完文字后拍到的“输入框”截图：只看不改，铺满整块触摸板
-   · 双指捏合手感跟着缩放；左滑/上滑贴到左边屏幕边缘消隐成一条几像素的细条；
-   · 从左边屏幕边缘往右点/滑，细条收回原位重新显示；
-   · 触摸板左边边缘（那 22px 窄边）往右滑，任何时候都要一张电脑此刻的截图。 */
-#micShot{
-  position:absolute;inset:6px;
-  z-index:9995;
-  display:none;
-  align-items:center;justify-content:center;
-  pointer-events:none;
-  transition:transform .22s ease,opacity .22s ease;
-}
-#micShot.show{ display:flex; }
-/* 已贴到左边屏幕边缘：整块滑出屏幕，只在左边留一条细条 */
-#micShot.docked{
-  transform:translateX(calc(-100% - 8px));
-  opacity:0;
-  transition:transform .24s ease,opacity .24s ease;
-}
-/* 贴边后左边屏幕边缘的呼出热区（显示截图时才出现） */
-#micShotEdge{
-  position:fixed;
-  left:0;top:0;bottom:0;
-  width:14px;
-  z-index:9996;
-  display:none;
-  background:transparent;
-  touch-action:none;
-  -webkit-tap-highlight-color:transparent;
-}
-#micShotEdge.on{ display:block; }
-#micShot img{
-  display:block;
-  /* 【改动】不再限制在触摸板大小以内：放大后可以铺到触摸板外面去 */
-  flex:0 0 auto;
-  max-width:none;max-height:none;
-  border-radius:8px;
-  pointer-events:none;
 }
 @keyframes micPulse{
   0%,100%{ box-shadow:0 0 0 3px rgba(220,38,38,.45), 0 2px 10px rgba(0,0,0,.35); }
@@ -2142,7 +2032,7 @@ body{display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(saf
    按下高亮 rgba(255,255,255,.24) 也一致。
    【改动】透明度和最早一致（opacity:.25）；
    初始位置整体上移 5px；按住浮动岛拖动可自由挪到任意位置
-   （包括下方回车键等按键区域）；
+   （包括下方 ENT 等按键区域）；
    拖到右侧屏幕边缘松手会贴边消隐，只留 6px 边条，
    点/滑右侧屏幕边缘线即可呼出。 */
 #immScroll{
@@ -2235,7 +2125,6 @@ body{display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(saf
   .ico{ font-size:22px; }
   .ico svg{ width:18px; height:26px; }
   .ico.txt{ font-size:14px; letter-spacing:0; }
-  #btnE .ico.ret svg{ width:25px; height:25px; }
   #btnI .ico svg{ width:18px; height:18px; }
 
   #btnL,#btnR,#btnU,#btnN,#btnA,#btnK,#btnE,#btnI{ grid-column:auto; }
@@ -2271,8 +2160,6 @@ body{display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(saf
   <!-- 【新增】贴边消隐后，右侧屏幕边缘的呼出热区 -->
   <div id="immEdgeTrigger" aria-hidden="true"></div>
 </div>
-<!-- 【新增】“输入框”截图贴到左边屏幕边缘后，左边屏幕边缘的呼出热区 -->
-<div id="micShotEdge" aria-hidden="true"></div>
 
 <div class="controls">
   <button class="bl" id="btnL">
@@ -2315,17 +2202,7 @@ body{display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(saf
   <button class="gr" id="btnN"><span class="ico">↓</span></button>
   <button class="or" id="btnA"><span class="ico">⌫</span></button>
   <button class="kb" id="btnK"><span class="ico">⌨</span></button>
-  <!-- 原来的 ENT 文字换成回车符号：
-       ← 左向箭头 + 右端向上弯的竖钩，圆头圆角；
-       整版放大 +1px：坐标放大 13.5%、描边 3 -->
-  <button class="en" id="btnE" aria-label="{{JS_ENTER}}">
-    <span class="ico ret">
-      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <path d="M18.75 4.78 V11.25 A2.95 2.95 0 0 1 15.8 14.2 H4.11" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-        <path d="M8.31 9.77 L4.11 14.2 L8.31 18.63" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-    </span>
-  </button>
+  <button class="en" id="btnE"><span class="ico txt">ENT</span></button>
 </div>
 
 <!-- 【新增】剪贴板弹窗 -->
@@ -2386,7 +2263,6 @@ var L = {
   kbOpen:     "{{JS_KB_OPEN}}",
   kbClose:    "{{JS_KB_CLOSE}}",
   micWinH:    "{{JS_MIC_WINH}}",
-  micShot:    "{{JS_MIC_SHOT}}",
   backspace:  "{{JS_BACKSPACE}}",
   enter:      "{{JS_ENTER}}",
   tab:        "{{JS_TAB}}",
@@ -2581,13 +2457,11 @@ var THREE_FINGER_TAP_MS=450;
    · 只在触摸板左右边缘 22px 内生效，触摸板中间的单指移动/点击/长按拖拽完全不变；
    · 单指上滑 = 滚轮向上，单指下滑 = 滚轮向下；
    · 越过 10px 后立刻滚一格，之后每 80ms 持续滚一格；
-   · 滑动过程中改变方向（反向超过 10px）立刻改成反方向滚动滚轮；
    · 松手、取消、失焦或切到后台立即停止。 */
 var EDGE_SCROLL_W=22;
 var EDGE_SCROLL_TRIGGER_PX=10;
-var EDGE_SCROLL_REVERSE_PX=10;
 var EDGE_SCROLL_INTERVAL_MS=80;
-var edgeScrollActive=false,edgeScrollDir=0,edgeScrollStartY=0,edgeScrollAnchorY=0,edgeScrollTimer=null;
+var edgeScrollActive=false,edgeScrollDir=0,edgeScrollStartY=0,edgeScrollTimer=null;
 
 function edgeScrollHit(t){
   var r=pad.getBoundingClientRect();
@@ -2597,14 +2471,10 @@ function edgeScrollFire(){
   if(!edgeScrollDir) return;
   get('/mouse/scroll?delta='+(edgeScrollDir>0?120:-120));
 }
-function edgeScrollShow(){
-  show(edgeScrollDir>0?L.scrollUp:L.scrollDown,1,0,0,1);
-}
 function edgeScrollBegin(t){
   edgeScrollActive=true;
   edgeScrollDir=0;
   edgeScrollStartY=t.clientY;
-  edgeScrollAnchorY=t.clientY;
   cancelLongPress();
 }
 function edgeScrollStop(){
@@ -2613,24 +2483,13 @@ function edgeScrollStop(){
   edgeScrollDir=0;
 }
 function edgeScrollUpdate(t){
-  var y=t.clientY;
-  if(!edgeScrollDir){
-    var dy=y-edgeScrollStartY;
-    if(Math.abs(dy)<EDGE_SCROLL_TRIGGER_PX) return;
-    edgeScrollDir=dy<0?1:-1;         // 手指上滑 → 滚轮向上；手指下滑 → 滚轮向下
-    edgeScrollAnchorY=y;
-    edgeScrollFire();
-    edgeScrollShow();
-  } else {
-    var step=y-edgeScrollAnchorY;
-    if(Math.abs(step)<EDGE_SCROLL_REVERSE_PX) return;
-    edgeScrollAnchorY=y;
-    var dir=step<0?1:-1;
-    if(dir!==edgeScrollDir){
-      edgeScrollDir=dir;             // 滑动中改变方向：立刻反方向滚一格
-      edgeScrollFire();
-      edgeScrollShow();
-    }
+  var dy=t.clientY-edgeScrollStartY;
+  if(Math.abs(dy)<EDGE_SCROLL_TRIGGER_PX) return;
+  var dir=dy<0?1:-1;                 // 手指上滑 → 滚轮向上；手指下滑 → 滚轮向下
+  if(dir!==edgeScrollDir){
+    edgeScrollDir=dir;
+    edgeScrollFire();                // 方向确定时先立即滚一格
+    show(dir>0?L.scrollUp:L.scrollDown,1,0,0,1);
   }
   if(!edgeScrollTimer){
     edgeScrollTimer=setInterval(edgeScrollFire,EDGE_SCROLL_INTERVAL_MS);
@@ -2669,15 +2528,6 @@ function show(t,ok,isDrag,isKb,isScroll,isRmenu,isDesktop,pill){
   },900);
 }
 function get(u){return fetch(u,{cache:'no-store',keepalive:true}).catch(function(){});}
-/* 【新增】单独包一层：只给截图那几处用，不去包装全局 fetch，别的手势逻辑一点不受影响 */
-var __micShotFetch = (function(){
-  var f = (typeof window.fetch === 'function') ? window.fetch.bind(window) : null;
-  return function(u, o){
-    if (f) return f(u, o);
-    if (window.fetch) return window.fetch(u, o);
-    return Promise.reject(new Error('No fetch'));
-  };
-})();
 function flush(){
   if(sending||(!pdx&&!pdy))return;
   var dx=pdx,dy=pdy;pdx=0;pdy=0;sending=1;
@@ -3555,114 +3405,69 @@ function renderClipInfo(info){
   clipBody.innerHTML = '<div class="clip-empty">' + escHtml(L.clipError) + '</div>';
 }
 
-/* 【新增】按住剪贴板图标，或按住触摸板底部那条分隔线，上下 / 左右滑动：
-   光标逐行 / 逐字移动（低灵敏度：手指移动一段距离才走一步）
+/* 【新增】按住剪贴板图标，或按住触摸板底部那条分隔线，左右滑动：
+   光标持续逐字前/后移动
    · 轻点剪贴板图标仍然打开电脑剪贴板面板，和原来一样；
-   · 按住后先沿“动得多的那个方向”移动 26px 才算开始，哪个方向先动就锁哪个方向，
-     之后这一趟只认那个方向，斜着划也不会一会儿移字一会儿移行；
-   · 竖向：向上滑 = 光标上移一行（VK_UP），向下滑 = 光标下移一行（VK_DOWN）；
-   · 横向：向左滑 = 光标逐字往前（VK_LEFT），向右滑 = 光标逐字往后（VK_RIGHT）；
-   · 之后每移动 20px 光标走一步；中途反向（超过 10px）立刻改成朝反方向走；
+   · 按住后向左滑 = 光标逐字往前（VK_LEFT），向右滑 = 光标逐字往后（VK_RIGHT）；
+   · 越过 12px 后先移一格，之后每 70ms 持续移一格；
    · 松手、取消、失焦或切后台立即停止；滑动结束不会误开剪贴板面板。 */
-var CURSOR_DRAG_TRIGGER_PX=26;   /* 起步死区：按住后移动这么多像素才开始 */
-var CURSOR_DRAG_STEP_PX=20;      /* 灵敏度：每移动这么多像素光标才移一个字 */
-var CURSOR_REVERSE_PX=10;        /* 反向超过这个距离才切换方向，避免手指抖动 */
-var cursorKeyDir=0;
+var CURSOR_DRAG_TRIGGER_PX=12;
+var CURSOR_DRAG_REPEAT_MS=70;
+var cursorKeyDir=0,cursorKeyTimer=null;
 
-function cursorKeyTap(dir, vertical){
-  cursorKeyDir=dir;
-  var k   = vertical ? (dir<0?'up':'down')   : (dir<0?'left':'right');
-  var sym = vertical ? (dir<0?'↑':'↓')       : (dir<0?'←':'→');
-  get('/keyboard/special?k='+k);
-  show(sym,1,0,0,0,0,0,1);
+function cursorKeyFire(){
+  if(!cursorKeyDir) return;
+  get('/keyboard/special?k='+(cursorKeyDir<0?'left':'right'));
 }
 function cursorKeyStop(){
+  if(cursorKeyTimer){ clearInterval(cursorKeyTimer); cursorKeyTimer=null; }
   cursorKeyDir=0;
+}
+function cursorKeyStart(dir){
+  cursorKeyStop();
+  cursorKeyDir=dir;
+  cursorKeyFire();
+  show(dir<0?'←':'→',1,0,0,0,0,0,1);
+  cursorKeyTimer=setInterval(cursorKeyFire,CURSOR_DRAG_REPEAT_MS);
 }
 
 /* ---------- 剪贴板图标 ---------- */
-var clipTouchActive=false,clipSliding=false,clipAxis='x';
-var clipTouchStartX=0,clipTouchStartY=0,clipLastX=0,clipLastY=0,clipAccum=0,clipAccumDir=0;
-function clipCursorUpdate(x,y){
-  if(y===undefined) y=clipLastY;
+var clipTouchActive=false,clipSliding=false,clipTouchStartX=0;
+function clipCursorUpdate(x){
+  var dx=x-clipTouchStartX;
   if(!clipSliding){
-    var ddx=x-clipTouchStartX, ddy=y-clipTouchStartY;
-    if(Math.abs(ddx)<CURSOR_DRAG_TRIGGER_PX && Math.abs(ddy)<CURSOR_DRAG_TRIGGER_PX){
-      clipLastX=x; clipLastY=y; return;
-    }
+    if(Math.abs(dx)<CURSOR_DRAG_TRIGGER_PX) return;
     clipSliding=true;
-    /* 哪个方向先动就以哪个方向为准：上下 = 上/下一行，左右 = 逐字前/后 */
-    clipAxis=(Math.abs(ddy)>Math.abs(ddx))?'y':'x';
-    clipLastX=x; clipLastY=y;
-    clipAccum=0;
-    clipAccumDir=(clipAxis==='y')?((ddy<0)?-1:1):((ddx<0)?-1:1);
-    cursorKeyTap(clipAccumDir, clipAxis==='y');   /* 起步先走一步，之后按距离连续走 */
-    return;
+  } else if(Math.abs(dx)<CURSOR_DRAG_TRIGGER_PX){
+    return;                       /* 中间死区：保持当前方向继续移动 */
   }
-  var d=(clipAxis==='y')?(y-clipLastY):(x-clipLastX);
-  clipLastX=x; clipLastY=y;
-  if(!d) return;
-  var dir=d<0?-1:1;
-  if(dir!==clipAccumDir){         /* 改变方向：立即改成相反方向走一步 */
-    clipAccumDir=dir;
-    clipAccum=CURSOR_DRAG_STEP_PX-CURSOR_REVERSE_PX;
-  }
-  clipAccum+=Math.abs(d);
-  while(clipAccum>=CURSOR_DRAG_STEP_PX){
-    clipAccum-=CURSOR_DRAG_STEP_PX;
-    cursorKeyTap(dir, clipAxis==='y');
-  }
+  var dir=dx<0?-1:1;
+  if(dir!==cursorKeyDir) cursorKeyStart(dir);
 }
 
 /* ---------- 剪贴板与下方按钮之间的分隔线（触摸板底边） ---------- */
 var LINE_CURSOR_HIT_PX=14;
-var lineCursorActive=false,lineCursorSliding=false,lineCursorAxis='x';
-var lineCursorStartX=0,lineCursorStartY=0,lineCursorLastX=0,lineCursorLastY=0,lineAccum=0,lineAccumDir=0;
+var lineCursorActive=false,lineCursorSliding=false,lineCursorStartX=0;
 function lineCursorHit(t){
   var r=pad.getBoundingClientRect();
   return t.clientY>=r.bottom-LINE_CURSOR_HIT_PX;
 }
-function lineCursorBegin(x,y){
+function lineCursorBegin(x){
   lineCursorActive=true;
   lineCursorSliding=false;
   lineCursorStartX=x;
-  lineCursorStartY=(y===undefined)?0:y;
-  lineCursorLastX=x;
-  lineCursorLastY=(y===undefined)?0:y;
-  lineCursorAxis='x';
-  lineAccum=0;
-  lineAccumDir=0;
   cursorKeyStop();
 }
-function lineCursorUpdate(x,y){
-  if(y===undefined) y=lineCursorLastY;
+function lineCursorUpdate(x){
+  var dx=x-lineCursorStartX;
   if(!lineCursorSliding){
-    var ddx=x-lineCursorStartX, ddy=y-lineCursorStartY;
-    if(Math.abs(ddx)<CURSOR_DRAG_TRIGGER_PX && Math.abs(ddy)<CURSOR_DRAG_TRIGGER_PX){
-      lineCursorLastX=x; lineCursorLastY=y; return;
-    }
+    if(Math.abs(dx)<CURSOR_DRAG_TRIGGER_PX) return;
     lineCursorSliding=true;
-    /* 哪个方向先动就以哪个方向为准：上下 = 上/下一行，左右 = 逐字前/后 */
-    lineCursorAxis=(Math.abs(ddy)>Math.abs(ddx))?'y':'x';
-    lineCursorLastX=x; lineCursorLastY=y;
-    lineAccum=0;
-    lineAccumDir=(lineCursorAxis==='y')?((ddy<0)?-1:1):((ddx<0)?-1:1);
-    cursorKeyTap(lineAccumDir, lineCursorAxis==='y');   /* 起步先走一步，之后按距离连续走 */
+  } else if(Math.abs(dx)<CURSOR_DRAG_TRIGGER_PX){
     return;
   }
-  var d=(lineCursorAxis==='y')?(y-lineCursorLastY):(x-lineCursorLastX);
-  lineCursorLastX=x; lineCursorLastY=y;
-  if(!d) return;
-  var dir=d<0?-1:1;
-  if(dir!==lineAccumDir){         /* 改变方向：立即改成相反方向走一步 */
-    lineAccumDir=dir;
-    lineAccum=CURSOR_DRAG_STEP_PX-CURSOR_REVERSE_PX;
-  }
-  lineAccum+=Math.abs(d);
-  while(lineAccum>=CURSOR_DRAG_STEP_PX){
-    lineAccum-=CURSOR_DRAG_STEP_PX;
-    cursorKeyTap(dir, lineCursorAxis==='y');
-  }
+  var dir=dx<0?-1:1;
+  if(dir!==cursorKeyDir) cursorKeyStart(dir);
 }
 function lineCursorEnd(){
   lineCursorActive=false;
@@ -3671,16 +3476,12 @@ function lineCursorEnd(){
 }
 window.addEventListener('blur',function(){
   cursorKeyStop();
-  clipTouchActive=false;
-  clipSliding=false;
   lineCursorActive=false;
   lineCursorSliding=false;
 });
 document.addEventListener('visibilitychange',function(){
   if(document.visibilityState!=='visible'){
     cursorKeyStop();
-    clipTouchActive=false;
-    clipSliding=false;
     lineCursorActive=false;
     lineCursorSliding=false;
   }
@@ -3695,15 +3496,11 @@ clipBtnEl.addEventListener('touchstart', function(e){
   cursorKeyStop();
   var t = e.touches[0];
   clipTouchStartX = t ? t.clientX : 0;
-  clipTouchStartY = t ? t.clientY : 0;
-  clipLastX = clipTouchStartX;
-  clipLastY = clipTouchStartY;
-  clipAxis = 'x';
 }, {passive:false});
 clipBtnEl.addEventListener('touchmove', function(e){
   e.preventDefault(); e.stopPropagation();
   if(!clipTouchActive || e.touches.length !== 1) return;
-  clipCursorUpdate(e.touches[0].clientX, e.touches[0].clientY);
+  clipCursorUpdate(e.touches[0].clientX);
 }, {passive:false});
 clipBtnEl.addEventListener('touchend', function(e){
   e.preventDefault(); e.stopPropagation();
@@ -3779,7 +3576,7 @@ pad.addEventListener('touchstart',function(e){
   if(n===1){
     if(twoFingerUsed||threeFingerUsed) return;
     var t=e.touches[0];
-    if(lineCursorHit(t)){ lineCursorBegin(t.clientX, t.clientY); return; }
+    if(lineCursorHit(t)){ lineCursorBegin(t.clientX); return; }
     if(edgeScrollHit(t)){ edgeScrollBegin(t); return; }
     lx=sx=t.clientX;ly=sy=t.clientY;
     moved=0;st=Date.now();inDragMode=false;
@@ -3885,7 +3682,7 @@ pad.addEventListener('touchmove',function(e){
   }
 
   if(n===1){
-    if(lineCursorActive){ lineCursorUpdate(e.touches[0].clientX, e.touches[0].clientY); return; }
+    if(lineCursorActive){ lineCursorUpdate(e.touches[0].clientX); return; }
     if(edgeScrollActive){ edgeScrollUpdate(e.touches[0]); return; }
     if(twoFingerUsed||threeFingerUsed) return;
     var t=e.touches[0];
@@ -4059,7 +3856,7 @@ bindHoldScroll('btnN', -120, L.scrollDown);
    · 轻微震动反馈与 ROVE 一致（滚轮 5ms，中键 12ms）。
    【改动】透明度恢复最早的半透明（opacity:.25），初始位置上移 5px；
    · 不再显示顶部小横条，按住浮动岛拖动即可自由挪位；
-   · 浮动岛挂到 body 上，可拖到回车键等下方按键区域，不再被触摸板裁掉；
+   · 浮动岛挂到 body 上，可拖到 ENT 等下方按键区域，不再被触摸板裁掉；
    · 拖到右侧屏幕边缘松手后自动贴边消隐，只留 6px 边条；
    · 点/滑右侧屏幕边缘线呼出，呼出后 3 秒无操作再次消隐；
    · 把它拖离右边后恢复为平时一直显示。 */
@@ -4104,7 +3901,7 @@ bindHoldScroll('btnN', -120, L.scrollDown);
   }
 
   /* 先按 CSS 的 right:0 / bottom:5px 定位，再把浮动岛挂到 body 上改成 fixed 定位，
-     这样它既能保持原来的初始位置，又能拖到下方回车键等按键区域而不被裁剪 */
+     这样它既能保持原来的初始位置，又能拖到下方 ENT 等按键区域而不被裁剪 */
   function initPos(){
     if(positioned || !pad || !pad.clientHeight) return;
     var ir = island.getBoundingClientRect();
@@ -4438,7 +4235,6 @@ var micOn = false;
 var micPollTimer = 0;
 var micTapAt = 0;
 var micOffCount = 0;
-var micOnAt = 0;          // 这一次从什么时候开始说话（判断是真说了还是只点了一下）
 
 function micSetOn(on){
   micOn = !!on;
@@ -4471,460 +4267,14 @@ function micTap(){
   micTapAt = Date.now();
   micOffCount = 0;
   if (micOn){
-    /* 【修复】再点红话筒 = 说完收起。以前这里不分青红皂白先 micShotCancel()，
-       把“等文字上屏再截图”的流程一起掐掉了，所以点红话筒收尾时永远拍不到图。
-       现在改成：说够 0.5 秒就等文字上屏再拍；只点了一下没说话就不拍。 */
-    var spokeMs = micOnAt ? (Date.now() - micOnAt) : 0;
     micSetOn(false);
     get('/keyboard/special?k=winhclose');
-    micShotFinish(spokeMs >= 500);
     return;
   }
-  micShotCancel();
-  micOnAt = Date.now();
   micSetOn(true);
   get('/keyboard/special?k=winh');
   flashBadge(L.micWinH);
-  /* 【新增】转完文字后拍一张电脑上“输入框”的图，铺在触摸板上给手机看 */
-  micShotStart();
 }
-
-/* ============================================================
- * 【新增】Win+H 转完文字 → 拍一张电脑上“输入框”的图给手机看
- *   · 收音状态（/voice/state）由 收音 → 没收音 = 这段话说完了；
- *   · 再等 1.6 秒让电脑把最后几个字打完，然后截一张图；
- *   · 图铺在触摸板上，不挡任何按钮；
- *   · 双指捏合缩放；左滑 / 上滑贴到左边屏幕边缘消隐成一条细条，
- *     从左边屏幕边缘往右点一下 / 滑一下，细条收回原位重新显示；
- *   · 没等到文字（比如只是试了试麦克风）就不弹图，屏幕上啥也不留。
- * ============================================================ */
-var micShotEl = null, micShotImg = null, micShotTimer = 0;
-var micShotHeard = false, micShotSent = false;
-var micShotDocked = false;          // 已贴到左边屏幕边缘消隐
-var micShotPendingDock = false;     // 图还在解码时就已滑走：解码完再消隐
-var micShotScale = 1;               // 当前缩放倍数（1 = 刚好和手机屏幕一样宽）
-var micShotOffX = 0, micShotOffY = 0;   // 双指平移后的偏移（相对居中位置）
-var MIC_SHOT_SCALE_MAX = 8;         // 双指捏合最多放大到 8 倍（远超触摸板大小，铺到屏幕外面）
-var MIC_SHOT_MOVE_PX = 10;          // 单指移动超过这么多算滑动（不是点一下）
-var micShotEdgeEl = null;           // 左边屏幕边缘的呼出热区
-
-function micShotEdgeInit(){
-  if (micShotEdgeEl || !document.body) return;
-  micShotEdgeEl = document.getElementById('micShotEdge');
-  if (!micShotEdgeEl){
-    micShotEdgeEl = document.createElement('div');
-    micShotEdgeEl.id = 'micShotEdge';
-    micShotEdgeEl.setAttribute('aria-hidden', 'true');
-    document.body.appendChild(micShotEdgeEl);
-  }
-  var open = function(e){
-    micShotReveal();          // 从左边屏幕边缘收回截图
-    if (e && e.cancelable) e.preventDefault();
-    if (e && e.stopPropagation) e.stopPropagation();
-  };
-  micShotEdgeEl.addEventListener('touchstart', open, {passive:false});
-  micShotEdgeEl.addEventListener('pointerdown', open, {passive:false});
-  micShotEdgeEl.addEventListener('click', open, {passive:false});
-}
-function micShotEdgeShow(){
-  if (!micShotEdgeEl) return;
-  micShotEdgeEl.classList.toggle('on', micShotDocked && micShotScale > 0);
-}
-/* 正在显示的截图（没贴边、也没关掉）——缩放/捏合只认它 */
-function micShotVisible(){
-  return !!(micShotEl && micShotScale > 0 && !micShotDocked &&
-            micShotEl.classList.contains('show'));
-}
-function micShotCancel(){
-  if (micShotTimer){ clearTimeout(micShotTimer); micShotTimer = 0; }
-  micShotHeard = false;
-  micShotSent = false;
-}
-/* 【新增】说完收起（点红话筒）：拍照流程停下来，但一定要把图拍出去。
-   shouldShot = 这一段真的说过话；等 1.6 秒让电脑把最后几个字打进输入框再截。 */
-function micShotFinish(shouldShot){
-  if (micShotSent) return;
-  if (micShotTimer){ clearTimeout(micShotTimer); micShotTimer = 0; }
-  if (micShotStart.gen) micShotStart.gen++;      // 让还在飞的轮询作废，别重复拍
-  if (!shouldShot){ micShotHeard = false; return; }
-  micShotHeard = true;
-  micShotTimer = setTimeout(function(){ micShotTimer = 0; micShotSend(); }, 1600);
-}
-function micShotDock(on){
-  micShotPendingDock = !!on;
-  if (!micShotEl) return;
-  micShotDocked = !!on;
-  micShotEl.classList.toggle('docked', micShotDocked);
-  micShotEdgeShow();
-}
-/* 从左边屏幕边缘点/滑一下：细条收回原位，重新显示截图 */
-function micShotReveal(){
-  if (!micShotEl || !micShotDocked) return;
-  micShotResetPos();            // 收回时回到正面
-  micShotDock(false);
-}
-/* 贴到左边屏幕边缘时不占地方：整块滑出去不见，只在左边留呼出细条 */
-function micShotHide(){
-  micShotDock(true);
-}
-/* 双指捏合缩放：k 是相对当前尺寸的倍数
-   · 可以放大越过触摸板的范围（一路铺到手机屏幕外面去）；
-   · 缩小最小到“左右宽度 = 手机屏幕左右宽度”，再小就不缩了。 */
-function micShotZoom(k){
-  if (!micShotImg || !k || !isFinite(k)) return;
-  micShotScale = Math.min(MIC_SHOT_SCALE_MAX, Math.max(micShotMinScale(), micShotScale * k));
-  micShotApply();
-}
-/* 最小缩放倍数：把图缩到和手机屏幕一样宽，就到底了 */
-function micShotMinScale(){
-  return MIC_SHOT_BASE_W > 0 ? Math.min(1, micShotViewW() / MIC_SHOT_BASE_W) : 1;
-}
-function micShotViewW(){
-  return Math.max(1, window.innerWidth ||
-                     document.documentElement.clientWidth || 320);
-}
-function micShotApply(){
-  if (!micShotEl || !micShotImg || !micShotBaseW) return;
-  /* 手指别抖过头：已经到底再缩就不动 */
-  if (micShotScale < micShotMinScale()) micShotScale = micShotMinScale();
-  micShotImg.style.width  = Math.round(micShotBaseW * micShotScale) + 'px';
-  micShotImg.style.height = Math.round(micShotBaseH * micShotScale) + 'px';
-  micShotApplyPos();
-  micShotEdgeShow();
-}
-/* 【新增】双指平移：给截图加一个偏移量（相对“居中铺在触摸板里”的位置） */
-function micShotApplyPos(){
-  if (!micShotImg) return;
-  micShotImg.style.transform = (micShotOffX || micShotOffY)
-    ? 'translate(' + Math.round(micShotOffX) + 'px,' + Math.round(micShotOffY) + 'px)'
-    : '';
-}
-/* 挪回正面：新截图、或从左边屏幕边缘收回时都回到中间 */
-function micShotResetPos(){
-  micShotOffX = 0;
-  micShotOffY = 0;
-  if (micShotImg) micShotImg.style.transform = '';
-}
-function micShotShow(blob){
-  if (!micShotEl){
-    micShotEl = document.createElement('div');
-    micShotEl.id = 'micShot';
-    micShotEdgeInit();          // 热区要挂在 body 上，别挂进触摸板
-    micShotImg = document.createElement('img');
-    micShotImg.alt = '';
-    micShotImg.addEventListener('error', function(){ micShotHide(); });
-    /* 图真正解码出来以后再定尺寸：就按“整张刚好放进触摸板”铺，之后捏合在此基础上缩放 */
-    micShotImg.addEventListener('load', function(){
-      micShotReady(0);
-      micShotDock(!!micShotPendingDock);   // 用户可能在图解码前就已经滑走了
-    });
-    micShotEl.appendChild(micShotImg);
-    /* 图放在触摸板里面：拖动 / 滑动照常能用，按钮也都在上层 */
-    (pad || document.body).appendChild(micShotEl);
-  }
-  micShotEdgeInit();
-  micShotScale = 1;
-  micShotDock(false);
-  micShotResetPos();            // 新图从正中间开始
-  micShotImg.src = URL.createObjectURL(blob);
-  micShotEl.classList.add('show');
-  /* 有些浏览器先把图放进缓存、load 不一定每次都有：每次显示都量一遍 */
-  micShotReady(0);
-  setTimeout(function(){ micShotReady(1); }, 60);
-}
-/* 图解码完成后按触摸板大小定 1 倍尺寸（重试几次，量到为止） */
-function micShotReady(tryN){
-  if (!micShotImg) return;
-  if (micShotImg.naturalWidth > 0){ fitMicShotImg(); micShotApply(); return; }
-  if (tryN < 6) setTimeout(function(){ micShotReady(tryN + 1); }, 80);
-}
-var MIC_SHOT_BASE_W = 0, MIC_SHOT_BASE_H = 0;   // 手机屏幕宽度 / 按比例算出的高
-var micShotBaseW = 0, micShotBaseH = 0;   // 1 倍（左右刚好和手机屏幕一样宽）时的尺寸
-function fitMicShotImg(){
-  /* 【改动】1 倍 = 左右宽度正好等于手机屏幕左右宽度（不是限制在触摸板里）；
-     高度按比例；放大/缩小都以这个尺寸为基准，放大后可越过触摸板范围 */
-  if (!micShotEl || !micShotImg) return;
-  var nw = micShotImg.naturalWidth  || 0;
-  var nh = micShotImg.naturalHeight || 0;
-  if (!nw || !nh) return;
-  MIC_SHOT_BASE_W = micShotViewW();
-  MIC_SHOT_BASE_H = Math.max(1, Math.round(MIC_SHOT_BASE_W * nh / nw));
-  micShotBaseW = MIC_SHOT_BASE_W;
-  micShotBaseH = MIC_SHOT_BASE_H;
-  micShotImg.style.width  = micShotBaseW + 'px';
-  micShotImg.style.height = micShotBaseH + 'px';
-}
-
-/* ============================================================
- * 截图上的手势（只认截图自己的手指）：
- *   双指捏合 → 放大 / 缩小；
- *   双指滑动 → 挪移截图的位置（手指往哪滑，图就往哪走）；
- *   单指左滑 / 上滑 → 贴到左边屏幕边缘消隐（与上一版一致）；
- *   单指下滑 → 刷新成电脑此刻的实时截图（缩放、位置都保留）；
- *   其余触摸照常交给触摸板（移动 / 点击 / 滚动 / 捏合缩放电脑……）
- * ============================================================ */
-(function micShotGestures(){
-  var g = null;       // 当前手势
-
-  function twoDist(e){
-    var a = e.touches[0], b = e.touches[1];
-    var dx = a.clientX - b.clientX, dy = a.clientY - b.clientY;
-    return Math.sqrt(dx * dx + dy * dy);
-  }
-  function onePoint(t){ return t || null; }
-
-  function start(e){
-    if (!micShotVisible()) return;
-    var n = e.touches ? e.touches.length : 1;
-    var t0 = e.touches ? e.touches[0] : e;
-    g = {
-      pinching: n >= 2,
-      dist:     n >= 2 ? twoDist(e) : 0,
-      sx:       t0.clientX,
-      sy:       t0.clientY,
-      ox:       micShotOffX,          // 开始时截图已有的偏移，双指平移在它基础上累加
-      oy:       micShotOffY,
-      moved:    false,
-      lastPinchAt: 0
-    };
-    if (n >= 2){
-      /* 双指：中点的移动量就是平移量 */
-      var c0 = twoCenter2(e);
-      g.cx = c0.x;
-      g.cy = c0.y;
-    }
-  }
-  function twoCenter2(e){
-    var a = e.touches[0], b = e.touches[1];
-    return { x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 };
-  }
-  function move(e){
-    if (!g || !micShotVisible()) return;
-    var list = (e.touches && e.touches.length) ? e.touches : [e];
-    if (!(list.length >= 2 || e.touches)){
-      /* 拿不到多指信息（鼠标 / 老浏览器）：不拦，交给触摸板 */
-      return;
-    }
-    var n = e.touches.length;
-    if (n >= 2){
-      var d = twoDist(e);
-      if (!g.pinching){
-        g.pinching = true;
-        g.dist = d;
-        g.moved = true;
-        var cc = twoCenter2(e);
-        g.cx = cc.x;
-        g.cy = cc.y;
-      } else {
-        if (g.dist > 0 && d > 0){
-          var k = d / g.dist;
-          g.dist = d;
-          if (k !== 1){
-            micShotZoom(k);      // 实时跟手
-            g.lastPinchAt = Date.now();
-          }
-        }
-        /* 【新增】双指滑动 = 挪移截图位置：两指中点往哪走，图就往哪走 */
-        if (g.cx !== undefined){
-          var cc2 = twoCenter2(e);
-          var mdx = cc2.x - g.cx;
-          var mdy = cc2.y - g.cy;
-          if (Math.abs(mdx) > MIC_SHOT_MOVE_PX || Math.abs(mdy) > MIC_SHOT_MOVE_PX)
-            g.moved = true;
-          g.dx = mdx;
-          g.dy = mdy;
-          micShotOffX = g.ox + mdx;
-          micShotOffY = g.oy + mdy;
-          micShotApplyPos();
-        }
-      }
-    } else if (g.pinching){
-      /* 捏合过程中抬起一指：继续保持捏合状态，免得手指一松就变成拖动 */
-      g.dist = 0;
-    } else {
-      var t = e.touches[0];
-      var dx = t.clientX - g.sx;
-      var dy = t.clientY - g.sy;
-      if (Math.abs(dx) > MIC_SHOT_MOVE_PX || Math.abs(dy) > MIC_SHOT_MOVE_PX)
-        g.moved = true;
-    }
-    if (e.cancelable) e.preventDefault();
-    e.stopPropagation();
-  }
-  function end(e){
-    if (!g) return;
-    if (e && e.touches && e.touches.length > 0) return;   // 还有手指没抬
-    var gg = g;
-    g = null;
-    if (e && e.type === 'touchcancel') return;
-    if (!micShotVisible()) return;
-    if (gg.pinching){
-      /* 捏合/双指平移结束：不算点一下，也不贴边 */
-      if (gg.lastPinchAt && Date.now() - gg.lastPinchAt < 400){
-        micShotApply();
-        micShotEdgeShow();
-      }
-      return;
-    }
-    if (!gg.moved) return;          // 只是点了一下图，什么都不做
-    var dx = (e ? (e.changedTouches && e.changedTouches[0] ? e.changedTouches[0].clientX : e.clientX) : gg.sx) - gg.sx;
-    var dy = (e ? (e.changedTouches && e.changedTouches[0] ? e.changedTouches[0].clientY : e.clientY) : gg.sy) - gg.sy;
-    /* 单指：左滑 或 上滑 → 贴到左边屏幕边缘消隐（和原来一样） */
-    var wantLeft  = dx <= -MIC_SHOT_MOVE_PX * 3 && Math.abs(dx) >= Math.abs(dy);
-    var wantUp    = dy <= -MIC_SHOT_MOVE_PX * 3 && Math.abs(dy) >  Math.abs(dx);
-    /* 【新增】单指：下滑 → 刷新成电脑的实时截图（缩放/位置不动） */
-    var wantDown  = dy >=  MIC_SHOT_MOVE_PX * 3 && Math.abs(dy) >  Math.abs(dx);
-    if (wantDown){ micShotRefresh(); return; }
-    if (wantLeft || wantUp) micShotDock(true);
-  }
-
-  ['touchstart','touchmove','touchend','touchcancel'].forEach(function(type){
-    pad.addEventListener(type, function(e){
-      if (type === 'touchstart') start(e);
-      else if (type === 'touchmove') move(e);
-      else end(e);
-    }, {passive:false, capture:true});
-  });
-
-  /* 鼠标：滚轮缩放 + 按住左键往左上拖贴边（手机上也走这里，不影响触摸） */
-  pad.addEventListener('wheel', function(e){
-    if (!micShotVisible()) return;
-    micShotZoom(e.deltaY < 0 ? 1.12 : (1 / 1.12));
-    e.preventDefault();
-  }, {passive:false});
-  window.addEventListener('resize', function(){
-    if (!micShotEl || !micShotScale) return;
-    fitMicShotImg();
-    micShotApply();
-  });
-})();
-
-/* ============================================================
- * 【新增】触摸板左边边缘往右滑 → 任何时候都能调出电脑“此刻”的截图
- *   · 起手点必须落在左边那条窄边（和“边缘上下滑滚轮”同一条 22px 边）；
- *   · 只认明显横向的右滑，上下滑滚轮还是原来的 edgeScroll，互不影响；
- *   · 触摸板上还没有图 → 直接要一张铺上去；
- *   · 已经有图（含已收进左边消隐的）→ 收回原位并换成最新这张；
- *   · 图正显示着 → 换成最新这张，缩放/位置不动。
- * ============================================================ */
-(function micShotEdgeGrab(){
-  var g = null;
-  var MIN_PX = 40;                 // 往右滑过这么多才算
-  pad.addEventListener('touchstart', function(e){
-    if (e.touches.length !== 1){ g = null; return; }
-    var t = e.touches[0];
-    var r = pad.getBoundingClientRect();
-    if (t.clientX > r.left + EDGE_SCROLL_W){ g = null; return; }   // 只认左边这条窄边
-    g = { x: t.clientX, y: t.clientY, hit: false };
-  }, {passive:true, capture:true});
-  pad.addEventListener('touchmove', function(e){
-    if (!g || g.hit || e.touches.length !== 1) return;
-    var t = e.touches[0];
-    var dx = t.clientX - g.x, dy = t.clientY - g.y;
-    if (dx < MIN_PX) return;                         // 只认右滑
-    if (Math.abs(dx) < Math.abs(dy) * 1.5) return;   // 必须是横向，别抢上下滑滚轮
-    g.hit = true;
-    micShotGrab();
-  }, {passive:true, capture:true});
-  function resetGrab(){ g = null; }
-  pad.addEventListener('touchend', resetGrab, {passive:true, capture:true});
-  pad.addEventListener('touchcancel', resetGrab, {passive:true, capture:true});
-})();
-function micShotSend(){
-  if (micShotTimer){ clearTimeout(micShotTimer); micShotTimer = 0; }
-  if (!micShotHeard || micShotSent) return false;
-  micShotSent = true;
-  fetch('/screen/input', {cache:'no-store'})
-    .then(function(r){
-      if (!r.ok) return null;
-      return r.blob();
-    })
-    .then(function(b){
-      if (b && b.size > 0) micShotShow(b);
-    })
-    .catch(function(){});
-  return true;
-}
-
-/* ============================================================
- * 【新增】单指下滑 → 重新向电脑要一张实时截图，换掉现在这张
- *   · 缩放倍数、挪移位置、贴边状态全部保留，只换图；
- *   · 一次只允许一个刷新请求在飞，连滑不会堆一串；
- *   · 失败了就保持原图不动。
- * ============================================================ */
-var micShotRefreshing = false;
-function micShotRefresh(){
-  if (!micShotEl || !micShotImg || micShotRefreshing) return false;
-  micShotRefreshing = true;
-  micShotEl.classList.add('refreshing');
-  __micShotFetch('/screen/input', {cache:'no-store'})
-    .then(function(r){
-      if (!r.ok) return null;
-      return r.blob();
-    })
-    .then(function(b){
-      /* 换图，不改尺寸、不改位置：缩放倍数和挪移都保持原样 */
-      if (b && b.size > 0 && micShotImg) micShotImg.src = URL.createObjectURL(b);
-    })
-    .catch(function(){})
-    .then(function(){
-      micShotRefreshing = false;
-      if (micShotEl) micShotEl.classList.remove('refreshing');
-    });
-  return true;
-}
-
-/* ============================================================
- * 【新增】任何时候要一张电脑“此刻”的截图
- *   · 触摸板上还没有图 → 直接向电脑要一张，铺在触摸板上；
- *   · 已经有图（含已收进左边消隐的）→ 收回原位并换成最新这张，缩放/位置不变；
- *   · 电脑那边截不到图（比如窗口贴边、被遮挡）就什么都不做，不弹空图。
- * ============================================================ */
-function micShotGrab(){
-  micShotCancel();
-  if (micShotEl && micShotImg){
-    micShotReveal();              // 收进左边的先收回来
-    return micShotRefresh();      // 只换图，不动缩放和位置
-  }
-  micShotHeard = true;            // 手动要图：不用等“听见说话”
-  micShotSent = false;
-  return micShotSend();
-}
-function micShotStart(){
-  micShotCancel();
-  micShotSent = false;
-  /* 看收音状态：先看见收音，再等收音停下来；没看见收音就等用户直接收起面板 */
-  var t0 = Date.now();
-  var offSeen = 0;
-  var poll = function(){
-    if (!micShotStart.gen) micShotStart.gen = 0;
-    var gen = ++micShotStart.gen;
-    micShotTimer = 0;
-    fetch('/voice/state', {cache:'no-store'})
-      .then(function(r){ return r.json(); })
-      .then(function(j){
-        if (gen !== micShotStart.gen || micShotSent) return false;
-        var known = !!(j && j.known);
-        if (known && j.listening){ micShotHeard = true; offSeen = 0; }
-        else if (known && micShotHeard){
-          if (++offSeen >= 2){
-            /* 说完停下：等电脑把最后几个字打进输入框，再截图 */
-            micShotTimer = setTimeout(function(){ micShotTimer = 0; micShotSend(); }, 1600);
-            return false;
-          }
-        }
-        if (Date.now() - t0 > 600000) return false;   // 10 分钟还没说完就不拍了
-        micShotTimer = setTimeout(poll, 700);
-        return true;
-      })
-      .catch(function(){
-        if (gen === micShotStart.gen)
-          micShotTimer = setTimeout(poll, 1500);
-      });
-  };
-  micShotTimer = setTimeout(poll, 1200);
-}
-micShotStart.gen = 0;
 
 function micDown(e){
   var t = e.touches ? e.touches[0] : e;
@@ -5053,7 +4403,7 @@ static std::string BuildHtmlPage() {
         repA("HINT_3", "三指 轻点 Ctrl 锁定");
         repA("HINT_4", "三指 上下滑 显示桌面");
         repA("HINT_5", "三指 左右滑 前后窗口");
-        repA("LANDSCAPE_HINT", "单指移动/点击 · 双指滚轮/右键/捏合缩放 · 三指Ctrl/桌面/左右切窗口 · ⌫退格 · 切换应用 · 回车");
+        repA("LANDSCAPE_HINT", "单指移动/点击 · 双指滚轮/右键/捏合缩放 · 三指Ctrl/桌面/左右切窗口 · ⌫退格 · 切换应用 · ENT回车");
         repW("JS_READY",         L"就绪");
         repW("JS_CTRL_LOCKED",   L"CTRL 已锁定");
         repW("JS_CTRL_RELEASED", L"CTRL 已释放");
@@ -5073,7 +4423,6 @@ static std::string BuildHtmlPage() {
         repW("JS_KB_OPEN",       L"键盘已开");
         repW("JS_KB_CLOSE",      L"键盘已关");
         repW("JS_MIC_WINH",       L"请说话会转为文字");
-        repW("JS_MIC_SHOT",       L"已转成文字，发一张输入框的图给你看");
         repW("JS_BACKSPACE",     L"退格");
         repW("JS_ENTER",         L"回车");
         repW("JS_TAB",           L"Tab");
@@ -5128,7 +4477,7 @@ static std::string BuildHtmlPage() {
         repA("HINT_3", "3 fingers  tap to toggle Ctrl");
         repA("HINT_4", "3 fingers  swipe up/down show desktop");
         repA("HINT_5", "3 fingers  swipe left/right prev/next window");
-        repA("LANDSCAPE_HINT", "1 finger move/click · 2 fingers scroll/right-click/pinch · 3 fingers Ctrl/Desktop/switch window · ⌫ backspace · switch app · Enter");
+        repA("LANDSCAPE_HINT", "1 finger move/click · 2 fingers scroll/right-click/pinch · 3 fingers Ctrl/Desktop/switch window · ⌫ backspace · switch app · ENT enter");
         repW("JS_READY",         L"Ready");
         repW("JS_CTRL_LOCKED",   L"CTRL Locked");
         repW("JS_CTRL_RELEASED", L"CTRL Released");
@@ -5148,7 +4497,6 @@ static std::string BuildHtmlPage() {
         repW("JS_KB_OPEN",       L"Keyboard On");
         repW("JS_KB_CLOSE",      L"Keyboard Off");
         repW("JS_MIC_WINH",       L"Speak and it will be turned into text");
-        repW("JS_MIC_SHOT",       L"Text done - here is the input box on your PC");
         repW("JS_BACKSPACE",     L"Backspace");
         repW("JS_ENTER",         L"Enter");
         repW("JS_TAB",           L"Tab");
@@ -5674,61 +5022,11 @@ static void SendWinD() {
     if (ctrlWasLocked) InterlockedExchange(&g_ctrlDown, 1);
 }
 
-// 【新增】长按右 Alt：先只发“按下”，手机上再点一次红话筒才发“抬起”。
-//   右 Alt 是扩展键：连扫描码和扩展标志一起发，第三方语音工具的键盘钩子
-//   才分得清是“右”Alt。Ctrl 锁定时先临时抬起（否则成了 Ctrl+Alt），
-//   抬 Alt 的时候再按回去。
-static void SendRightAltDown() {
-    if (InterlockedCompareExchange(&g_altHeld, 1, 0) == 1) return;   // 已经按着了
-    bool ctrlWasLocked = (InterlockedCompareExchange(&g_ctrlDown, 0, 1) == 1);
-    InterlockedExchange(&g_altCtrlLift, ctrlWasLocked ? 1 : 0);
-    INPUT in[2];
-    memset(in, 0, sizeof(in));
-    int n = 0;
-    if (ctrlWasLocked) {
-        in[n].type       = INPUT_KEYBOARD;
-        in[n].ki.wVk     = VK_CONTROL;
-        in[n].ki.dwFlags = KEYEVENTF_KEYUP;
-        n++;
-    }
-    WORD sc = (WORD)MapVirtualKeyW(VK_RMENU, MAPVK_VK_TO_VSC);
-    if (!sc) sc = 0x38;                       // 右 Alt 的扫描码（E0 38）
-    in[n].type       = INPUT_KEYBOARD;
-    in[n].ki.wVk     = VK_RMENU;
-    in[n].ki.wScan   = sc;
-    in[n].ki.dwFlags = KEYEVENTF_EXTENDEDKEY;
-    n++;
-    SendInput(n, in, sizeof(INPUT));
-}
-// 【新增】抬起右 Alt：结束这段“长按”。Ctrl 是锁定状态的话再按回去。
-static void SendRightAltUp() {
-    if (InterlockedCompareExchange(&g_altHeld, 0, 1) != 1) return;   // 没按着，不用抬
-    bool restoreCtrl = (InterlockedCompareExchange(&g_altCtrlLift, 0, 1) == 1);
-    INPUT in[2];
-    memset(in, 0, sizeof(in));
-    int n = 0;
-    WORD sc = (WORD)MapVirtualKeyW(VK_RMENU, MAPVK_VK_TO_VSC);
-    if (!sc) sc = 0x38;                       // 右 Alt 的扫描码（E0 38）
-    in[n].type       = INPUT_KEYBOARD;
-    in[n].ki.wVk     = VK_RMENU;
-    in[n].ki.wScan   = sc;
-    in[n].ki.dwFlags = KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP;
-    n++;
-    if (restoreCtrl) {
-        in[n].type   = INPUT_KEYBOARD; in[n].ki.wVk = VK_CONTROL; n++;
-    }
-    SendInput(n, in, sizeof(INPUT));
-    if (restoreCtrl) InterlockedExchange(&g_ctrlDown, 1);
-}
-
 // 【新增】点话筒：发送全局 Win+H，打开 Windows 自带的“语音输入”，
 //   打开后直接对着手机/电脑说话，系统就把说的话实时转成文字打进电脑当前输入框。
 //   与 SendWinD 一样：Ctrl 处于锁定状态时先临时抬起再按回，
 //   否则 Ctrl+Win+H 不是系统语音输入的热键。
-//   托盘菜单选了“话筒热键改为右Alt”时改成按下右 Alt 不放（长按说话），
-//   再点红话筒由 CloseVoiceTyping 抬起。
 static void SendWinH() {
-    if (MicHotkeyIsAlt()) { SendRightAltDown(); return; }
     bool ctrlWasLocked = (InterlockedCompareExchange(&g_ctrlDown, 0, 1) == 1);
     INPUT in[6];
     memset(in, 0, sizeof(in));
@@ -5916,321 +5214,9 @@ static bool CloseVoiceTypingByUia() {
     return !still;                   // 关闭按钮没了 = 面板已经收起
 }
 static void CloseVoiceTyping() {
-    // 长按右 Alt 模式：面板是第三方语音工具的，UIA 找不到系统那个关闭按钮，
-    // 直接抬起右 Alt 就是“说完松手”（这类工具都是按住说话、松开结束）。
-    if (MicHotkeyIsAlt()) { SendRightAltUp(); return; }
     if (CloseVoiceTypingByUia()) return;   // 点面板自带的关闭按钮
     SendWinH();                            // 兜底：交给系统切换
 }
-
-// ------------------------------------------------------------
-// 【新增】语音输入面板所在的 TextInputHost 顶层窗口
-//   截图时把它排除掉：截的是“电脑上正在输入文字的那个窗口”，
-//   而不是浮在上面的语音输入小面板。
-// ------------------------------------------------------------
-static BOOL CALLBACK VoiceHostTopWindowProc(HWND h, LPARAM lp) {
-    std::vector<HWND>* out = reinterpret_cast<std::vector<HWND>*>(lp);
-    if (!out || !IsWindowVisible(h) || IsIconic(h)) return TRUE;
-    DWORD pid = 0;
-    GetWindowThreadProcessId(h, &pid);
-    if (!pid || pid == GetCurrentProcessId()) return TRUE;
-    if (!ProcessIsTextInputHost(pid)) return TRUE;
-    RECT rc = {0, 0, 0, 0};
-    if (!GetWindowRect(h, &rc)) return TRUE;
-    if (rc.right - rc.left <= 0 || rc.bottom - rc.top <= 0) return TRUE;
-    out->push_back(h);
-    return TRUE;          // 全部收下，后面按“最小”挑面板
-}
-static bool IsVoiceHostWindow(HWND h) {
-    DWORD pid = 0;
-    if (!h || !IsWindow(h)) return false;
-    GetWindowThreadProcessId(h, &pid);
-    return pid != 0 && pid != GetCurrentProcessId() && ProcessIsTextInputHost(pid);
-}
-
-// ------------------------------------------------------------
-// 【新增】截一张“正在输入文字的窗口”的图，编码成 PNG
-//   · 优先取：前台窗口（语音输入面板一律跳过）→ 鼠标下窗口 → 最后一个前台窗口；
-//   · 直接截屏幕对应区域（会把语音输入小面板一起拍进去，正是要的效果）；
-//     目标窗口贴边或整段被遮挡导致截空时，改用 PrintWindow 单独渲染这个窗口；
-//   · 目标窗口比屏幕大（最大化/贴边）时按比例缩到屏幕以内。
-// ------------------------------------------------------------
-// ------------------------------------------------------------
-// 【新增】截图 → PNG（Win+H 转完文字后拍一张“输入框”的图给手机看）
-//   · 抓屏范围 = 目标窗口 ∪ 语音输入面板，再夹到屏幕以内，
-//     所以浮在输入框旁边的语音输入小面板也会被拍进去；
-//   · 目标窗口还在屏幕上：直接截真实屏幕内容；
-//     贴边/整块被挡住：让窗口自己渲染一份（PrintWindow）；
-//   · 输出缩略 2 倍（长边最多 1600），手机一张普通 PNG 就能看，传个几秒就完；
-//   · 截图就是窗口原样：不画红框、不加文字提示。
-// ------------------------------------------------------------
-struct ShotCtx {
-    HDC     sdc;
-    HDC     mdc;
-    HBITMAP bmp;
-    HGDIOBJ old;
-    void*   bits;
-    int     width, height;
-    ShotCtx() : sdc(NULL), mdc(NULL), bmp(NULL), old(NULL),
-                bits(NULL), width(0), height(0) {}
-};
-static void ShotCleanup(ShotCtx& c) {
-    if (c.mdc) {
-        if (c.old) SelectObject(c.mdc, c.old);
-        DeleteDC(c.mdc);
-    }
-    if (c.bmp) DeleteObject(c.bmp);
-    if (c.sdc) ReleaseDC(NULL, c.sdc);
-    c.sdc = NULL; c.mdc = NULL; c.bmp = NULL;
-    c.old = NULL; c.bits = NULL; c.width = c.height = 0;
-}
-// 一张 32 位自上而下 DIB，屏幕大小：之后每次截图只往里拷屏幕的对应区域
-static bool ShotBegin(ShotCtx& c) {
-    c.sdc = GetDC(NULL);
-    if (!c.sdc) { ShotCleanup(c); return false; }
-    int sw = GetSystemMetrics(SM_CXSCREEN);
-    int sh = GetSystemMetrics(SM_CYSCREEN);
-    if (sw <= 0 || sh <= 0) { ShotCleanup(c); return false; }
-
-    BITMAPINFO bi;
-    memset(&bi, 0, sizeof(bi));
-    bi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth       = sw;
-    bi.bmiHeader.biHeight      = -sh;
-    bi.bmiHeader.biPlanes      = 1;
-    bi.bmiHeader.biBitCount    = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-
-    // 用系统自己的内存建 DIB section：GDI+ 的 Bitmap(aPixelData) 直接读这块像素
-    c.mdc = CreateCompatibleDC(c.sdc);
-    c.bmp = CreateDIBSection(c.sdc, &bi, DIB_RGB_COLORS, &c.bits, NULL, 0);
-    if (!c.mdc || !c.bmp || !c.bits) { ShotCleanup(c); return false; }
-    c.old = SelectObject(c.mdc, c.bmp);
-    c.width  = sw;
-    c.height = sh;
-    return true;
-}
-// 缩略后编码成 PNG：src 是 c.mdc 里实际收到的 (srcW × srcH) 像素
-static bool ShotEncodePng(ShotCtx& c, int srcW, int srcH, std::string& png) {
-    png.clear();
-    if (srcW <= 0 || srcH <= 0 || srcW > c.width || srcH > c.height) return false;
-
-    // 缩略 2 倍（长边最多 1600）：手机上一张普通 PNG 就能看清，传输也就一两秒
-    int outW = (srcW + 1) / 2;
-    int outH = (srcH + 1) / 2;
-    const int kMaxSide = 1600;
-    if (outW > kMaxSide || outH > kMaxSide) {
-        double k = (double)kMaxSide / std::max(outW, outH);
-        outW = std::max(1, (int)(outW * k));
-        outH = std::max(1, (int)(outH * k));
-    }
-
-    BITMAPINFO bi;
-    memset(&bi, 0, sizeof(bi));
-    bi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth       = outW;
-    bi.bmiHeader.biHeight      = -outH;
-    bi.bmiHeader.biPlanes      = 1;
-    bi.bmiHeader.biBitCount    = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-    void* outBits = NULL;
-    HBITMAP dib = CreateDIBSection(c.sdc, &bi, DIB_RGB_COLORS, &outBits, NULL, 0);
-    if (!dib || !outBits) { if (dib) DeleteObject(dib); return false; }
-
-    bool ok = false;
-    HDC odc = CreateCompatibleDC(c.sdc);
-    if (odc) {
-        HGDIOBJ o = SelectObject(odc, dib);
-        /* 一次 HALFTONE 缩到目标尺寸；截图就是窗口原样，不加任何框和字 */
-        SetStretchBltMode(odc, HALFTONE);
-        SetBrushOrgEx(odc, 0, 0, NULL);
-        StretchBlt(odc, 0, 0, outW, outH, c.mdc, 0, 0, srcW, srcH, SRCCOPY);
-        SelectObject(odc, o);
-        DeleteDC(odc);
-        ok = true;
-    }
-
-    if (ok) {
-        Gdiplus::Bitmap gdib(outW, outH, outW * 4, PixelFormat32bppRGB,
-                             (BYTE*)outBits);
-        if (gdib.GetLastStatus() == Gdiplus::Ok) {
-            IStream* stream = NULL;
-            if (CreateStreamOnHGlobal(NULL, TRUE, &stream) == S_OK && stream) {
-                UINT nCodec = 0, csz = 0;
-                bool saved = false;
-                if (Gdiplus::GetImageEncodersSize(&nCodec, &csz) == Gdiplus::Ok && csz) {
-                    std::vector<BYTE> cbuf(csz);
-                    Gdiplus::ImageCodecInfo* codec = (Gdiplus::ImageCodecInfo*)cbuf.data();
-                    if (Gdiplus::GetImageEncoders(nCodec, csz, codec) == Gdiplus::Ok) {
-                        for (UINT i = 0; i < nCodec && !saved; ++i) {
-                            if (wcscmp(codec[i].MimeType, L"image/png") != 0) continue;
-                            saved = (gdib.Save(stream, &codec[i].Clsid, NULL) ==
-                                     Gdiplus::Ok);
-                        }
-                    }
-                }
-                if (saved) {
-                    LARGE_INTEGER zero;
-                    zero.QuadPart = 0;
-                    stream->Seek(zero, STREAM_SEEK_SET, NULL);
-                    STATSTG st;
-                    memset(&st, 0, sizeof(st));
-                    if (stream->Stat(&st, STATFLAG_NONAME) == S_OK &&
-                        st.cbSize.QuadPart > 0 && st.cbSize.QuadPart < (1LL << 30)) {
-                        png.resize((size_t)st.cbSize.QuadPart);
-                        ULONG got = 0;
-                        if (stream->Read(&png[0], (ULONG)png.size(), &got) != S_OK)
-                            got = 0;
-                        png.resize((size_t)got);
-                        if (png.empty()) ok = false;
-                    } else {
-                        ok = false;
-                    }
-                } else {
-                    ok = false;
-                }
-                stream->Release();
-            } else {
-                ok = false;
-            }
-        } else {
-            ok = false;
-        }
-    }
-    DeleteObject(dib);
-    if (!ok) png.clear();
-    return ok;
-}
-// 截目标窗口（屏幕外的语音输入小面板会尽量补上）
-static bool CaptureWindowPng(HWND hwnd, const RECT* voice, std::string& png) {
-    png.clear();
-    if (!hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd)) return false;
-    RECT wr = {0, 0, 0, 0};
-    if (!GetWindowRect(hwnd, &wr)) return false;
-    long long ww = (long long)wr.right - wr.left;
-    long long wh = (long long)wr.bottom - wr.top;
-    if (ww <= 0 || wh <= 0 || ww > 16384 || wh > 16384) return false;
-
-    int sx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-    int sy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-    int sw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-    int sh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-    if (sw <= 0 || sh <= 0) {
-        sx = sy = 0;
-        sw = GetSystemMetrics(SM_CXSCREEN);
-        sh = GetSystemMetrics(SM_CYSCREEN);
-    }
-
-    // 只拍“窗口 ∪ 语音面板”，夹到屏幕以内
-    RECT r = wr;
-    if (voice) {
-        if (voice->left   < r.left)   r.left   = voice->left;
-        if (voice->top    < r.top)    r.top    = voice->top;
-        if (voice->right  > r.right)  r.right  = voice->right;
-        if (voice->bottom > r.bottom) r.bottom = voice->bottom;
-    }
-    if (r.left   < sx) r.left   = sx;
-    if (r.top    < sy) r.top    = sy;
-    if (r.right  > sx + sw) r.right  = sx + sw;
-    if (r.bottom > sy + sh) r.bottom = sy + sh;
-    long long iw = (long long)r.right - r.left;
-    long long ih = (long long)r.bottom - r.top;
-    if (iw <= 0 || ih <= 0) return false;
-
-    bool onScreen = (iw * 2 >= ww && ih * 2 >= wh);
-    int wantW = onScreen ? (int)std::min<long long>(iw, ww)
-                         : (int)std::min<long long>(ww, sw);
-    int wantH = onScreen ? (int)std::min<long long>(ih, wh)
-                         : (int)std::min<long long>(wh, sh);
-    if (wantW <= 0 || wantH <= 0) return false;
-
-    ShotCtx c;
-    if (!ShotBegin(c)) return false;
-    bool got = false;
-    if (onScreen) {
-        // 窗口大部分还在屏幕上：截真实屏幕内容（抓屏范围已经并上了语音面板）
-        got = BitBlt(c.mdc, 0, 0, wantW, wantH, c.sdc, r.left, r.top, SRCCOPY) != FALSE;
-    } else {
-        // 窗口基本不在屏幕上（贴边 / 被挡住）：让窗口自己渲染一份
-        HDC windowDc = GetWindowDC(hwnd);
-        if (windowDc) {
-            got = PrintWindow(hwnd, c.mdc, 2 /* PW_RENDERFULLCONTENT */) != FALSE;
-            ReleaseDC(hwnd, windowDc);
-        }
-    }
-    bool ok = got && ShotEncodePng(c, wantW, wantH, png);
-    ShotCleanup(c);
-    return ok;
-}
-// 挑“正在输入文字”的窗口：前台 → 鼠标下 → 最后一个前台（语音输入面板一律跳过）
-static HWND PickInputWindow() {
-    HWND fg = GetForegroundWindow();
-    if (fg && !IsVoiceHostWindow(fg) && IsUsableForegroundWindow(fg) &&
-        !IsIconic(fg)) {
-        wchar_t cls[128] = {0};
-        GetClassNameW(fg, cls, 127);
-        if (wcscmp(cls, L"Progman") != 0 && wcscmp(cls, L"WorkerW") != 0)
-            return fg;
-    }
-    POINT pt;
-    if (GetCursorPos(&pt)) {
-        HWND h = WindowFromPoint(pt);
-        for (int i = 0; i < 8 && h; ++i) {
-            HWND root = GetAncestor(h, GA_ROOT);
-            if (!root || root == h) break;
-            h = root;
-        }
-        if (h && !IsVoiceHostWindow(h) && IsUsableForegroundWindow(h) &&
-            !IsIconic(h))
-            return h;
-    }
-    HWND last = g_lastForeground;
-    if (last && !IsVoiceHostWindow(last) && IsUsableForegroundWindow(last))
-        return last;
-    return NULL;
-}
-// 语音输入面板所在的屏幕区域（找不到就返回 false）
-static bool VoiceHostRect(RECT& out) {
-    std::vector<HWND> wins;
-    EnumWindows(VoiceHostTopWindowProc, reinterpret_cast<LPARAM>(&wins));
-    long long best = 0;
-    bool got = false;
-    for (size_t i = 0; i < wins.size(); ++i) {
-        RECT rc = {0, 0, 0, 0};
-        if (!GetWindowRect(wins[i], &rc)) continue;
-        long long a = ((long long)rc.right - rc.left) *
-                      ((long long)rc.bottom - rc.top);
-        if (a <= 0) continue;
-        if (!got || a < best) {          // 面板是最小的那个 TextInputHost 窗口
-            best = a;
-            out  = rc;
-            got  = true;
-        }
-    }
-    return got;
-}
-// 拍一张“输入框”的图（PNG 字节）
-static bool CaptureInputWindowPng(std::string& png) {
-    png.clear();
-    RECT voice = {0, 0, 0, 0};
-    bool hasVoice = VoiceHostRect(voice);
-    HWND h = PickInputWindow();
-    if (h && CaptureWindowPng(h, hasVoice ? &voice : NULL, png)) return true;
-    h = g_lastForeground;
-    if (h && !IsVoiceHostWindow(h) && CaptureWindowPng(h, hasVoice ? &voice : NULL, png))
-        return true;
-    if (hasVoice) {
-        // 实在挑不到输入窗口：至少让用户亲眼看到语音输入框里转出来的字
-        std::string fallback;
-        if (CaptureWindowPng(GetForegroundWindow(), NULL, fallback)) {
-            png.swap(fallback);
-            return true;
-        }
-    }
-    return false;
-}
-
-
 
 // ------------------------------------------------------------
 // 语音输入是否正在收音：手机上的红/白话筒靠它和电脑同步。
@@ -7685,11 +6671,8 @@ static void HandleClient(SOCKET cli) {
     }
     // 【新增】电脑语音输入是否正在收音：手机上的红/白话筒靠它同步
     else if (path == "/voice/state") {
-        // 长按右 Alt 模式：收音状态就是本程序有没有按住右 Alt，不再去问系统语音面板，
-        // 这样手机上的话筒一直红着（松手才变白），说完松手的截图流程也能照常走。
-        bool alt = MicHotkeyIsAlt();
-        bool on    = alt ? MicAltHeld()            : VoiceTypingListeningNow();
-        bool known = alt ? true                    : (on || VoiceTypingKnown());
+        bool on = VoiceTypingListeningNow();
+        bool known = on || VoiceTypingKnown();
         char b[64];
         sprintf(b, "{\"listening\":%d,\"known\":%d}", on ? 1 : 0, known ? 1 : 0);
         SendJson(cli, b);
@@ -7844,30 +6827,6 @@ static void HandleClient(SOCKET cli) {
     }
     else if (path == "/clipboard/settext" && method == "POST") {
         HandleClipboardSetText(cli, req);
-    }
-    // ============================================================
-    // 【新增】Win+H 转完文字后截一张“输入框”的图给手机看
-    // ============================================================
-    else if (path == "/screen/input") {
-        std::string png;
-        if (!CaptureInputWindowPng(png)) {
-            SendResponse(cli, "503 Service Unavailable", "capture failed",
-                         "text/plain");
-        } else {
-            char hdr[256];
-            sprintf(hdr,
-                "HTTP/1.1 200 OK\r\n"
-                "Content-Type: image/png\r\n"
-                "Content-Length: %u\r\n"
-                "Cache-Control: no-store, no-cache, must-revalidate\r\n"
-                "Pragma: no-cache\r\n"
-                "Access-Control-Allow-Origin: *\r\n"
-                "Connection: close\r\n\r\n",
-                (unsigned)png.size());
-            SendAll(cli, hdr, strlen(hdr));
-            if (method != "HEAD") SendAll(cli, png.data(), png.size());
-            ConnShutdown(cli);   // 图片给全了及时半关闭，手机那边好判断“收完了”
-        }
     }
     else {
         SendResponse(cli, "404 Not Found", "Not Found", "text/plain");
@@ -8128,10 +7087,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             MoveQrToTopCenter();
             return 0;
 
-        case WM_SET_MIC_ALT:
-            InterlockedExchange(&g_micHotkeyAlt, 1);
-            return 0;
-
         case WM_TRAYICON:
             if (lp == WM_LBUTTONUP || lp == WM_LBUTTONDBLCLK) {
                 if (IsWindowVisible(hwnd)) HideQrToTray();
@@ -8140,7 +7095,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 HMENU hMenu = CreatePopupMenu();
                 AppendMenuW(hMenu, MF_STRING, 1, S().menuShowQr);
                 AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
-                AppendMicHotkeyItem(hMenu, 4);        // 新增：话筒热键 Win+H ↔ 右 Alt
                 AppendMenuW(hMenu, MF_STRING, 3, S().menuCopyLink);
                 AppendMenuW(hMenu, MF_STRING, 2, S().menuExit);
                 POINT pt; GetCursorPos(&pt);
@@ -8151,7 +7105,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 DestroyMenu(hMenu);
                 PostMessageW(hwnd, WM_NULL, 0, 0);
                 if (cmd == 1)      ShowQrWithRefresh();
-                else if (cmd == 4) ToggleMicHotkeyAlt();
                 else if (cmd == 3) CopyQrLink();
                 else if (cmd == 2) DestroyWindow(hwnd);
             }
@@ -8164,7 +7117,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             KillTimer(hwnd, TIMER_QR_MENU);
             KillTimer(hwnd, TIMER_SHOW_QR);
             KillTimer(hwnd, TIMER_QR_REPOS);
-            SendRightAltUp();      // 说话到一半就退出：先把右 Alt 抬起来，别把键盘卡在 Alt 上
             CtrlUp();
             HideTrayIcon();
             StopMouseServer();
@@ -8218,8 +7170,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
             } else {
                 PostMessageW(existing, WM_SHOW_QR_FROM_OTHER, 0, 0);
             }
-            if (g_micHotkeyAlt)                        // -a：让已在运行的实例切到右 Alt 话筒热键
-                PostMessageW(existing, WM_SET_MIC_ALT, 0, 0);
             ShowWindow(existing, SW_SHOW);
             SetForegroundWindow(existing);
         }
